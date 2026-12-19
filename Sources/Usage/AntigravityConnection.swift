@@ -60,6 +60,11 @@ enum AntigravityConnection {
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = ["usage", "--json"]
             process.currentDirectoryURL = FileManager.default.temporaryDirectory
+            var env = ProcessInfo.processInfo.environment
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let basePath = env["PATH"] ?? "/usr/bin:/bin"
+            env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(basePath)"
+            process.environment = env
             let stdout = Pipe()
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = stdout
@@ -79,7 +84,7 @@ enum AntigravityConnection {
         return try parseCLIUsage(data)
     }
 
-    /// Parses documented `agy usage --json` payloads (both group/bucket and flat quota row schemas).
+    /// Parses documented `agy usage --json` payloads (`command.data.groups`, `groups`, or flat quota arrays).
     static func parseCLIUsage(_ data: Data) throws -> ConnectedUsage {
         if let parsed = try? parse(data) {
             return parsed
@@ -87,32 +92,88 @@ enum AntigravityConnection {
         guard let object = try? JSONSerialization.jsonObject(with: data) else {
             throw ProviderConnectionError.invalidResponse
         }
-        let rows: [[String: Any]]
+
         var plan: String?
         var account: String?
+        var limits: [ConnectedLimit] = []
+
         if let dict = object as? [String: Any] {
+            if let status = (dict["status"] as? String)?.uppercased(), status != "SUCCESS" {
+                throw ProviderConnectionError.unavailable
+            }
             plan = (dict["plan"] as? String) ?? (dict["tier"] as? String)
                 ?? ((dict["plan"] as? [String: Any])?["name"] as? String)
             account = (dict["email"] as? String) ?? (dict["account"] as? String)
                 ?? (dict["project"] as? String)
-            if let list = (dict["quotas"] as? [[String: Any]])
-                ?? (dict["limits"] as? [[String: Any]])
-                ?? (dict["rows"] as? [[String: Any]])
-                ?? (dict["items"] as? [[String: Any]]) {
-                rows = list
-            } else if let nested = dict["data"] as? [String: Any],
-                      let list = (nested["quotas"] as? [[String: Any]])
-                          ?? (nested["limits"] as? [[String: Any]]) {
-                rows = list
-            } else {
-                throw ProviderConnectionError.invalidResponse
+
+            // agy CLI v1.6+: {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[...]}}}
+            let commandData = (dict["command"] as? [String: Any])?["data"] as? [String: Any]
+            let nestedData = dict["data"] as? [String: Any]
+            if let groups = (commandData?["groups"] as? [[String: Any]])
+                ?? (nestedData?["groups"] as? [[String: Any]])
+                ?? (dict["groups"] as? [[String: Any]]) {
+                for (groupIdx, group) in groups.enumerated() {
+                    let groupLabel = (group["name"] as? String)
+                        ?? (group["displayName"] as? String)
+                        ?? (group["display_name"] as? String)
+                    let groupID = (group["groupId"] as? String)
+                        ?? (group["group_id"] as? String)
+                        ?? (group["id"] as? String)
+                        ?? groupLabel
+                        ?? "group-\(groupIdx)"
+                    for (bucketIdx, bucket) in (group["buckets"] as? [[String: Any]] ?? []).enumerated() {
+                        if let disabled = bucket["disabled"] as? Bool, disabled { continue }
+                        let rawWindow = (bucket["window"] as? String) ?? ""
+                        let rawName = (bucket["name"] as? String)
+                            ?? (bucket["displayName"] as? String)
+                            ?? (bucket["display_name"] as? String)
+                            ?? (rawWindow.isEmpty ? "Usage" : rawWindow)
+                        let id = (bucket["id"] as? String)
+                            ?? (bucket["bucketId"] as? String)
+                            ?? (bucket["bucket_id"] as? String)
+                            ?? "\(groupID)-\(bucketIdx)"
+                        let usedFraction = extractUsedFraction(from: bucket)
+                        let resetRaw = (bucket["reset_time"] as? String)
+                            ?? (bucket["resetTime"] as? String)
+                            ?? (bucket["reset_at"] as? String)
+                            ?? (bucket["resetAt"] as? String)
+                        let kind = limitKind(rawWindow.isEmpty ? rawName : rawWindow)
+                        limits.append(ConnectedLimit(
+                            id: id,
+                            label: shortLabel(rawName, kind: kind),
+                            usedFraction: usedFraction,
+                            resetAt: ProviderPayload.date(resetRaw),
+                            groupID: groupID,
+                            groupLabel: groupLabel,
+                            kind: kind
+                        ))
+                    }
+                }
+            }
+
+            if limits.isEmpty {
+                let rows = (dict["quotas"] as? [[String: Any]])
+                    ?? (dict["limits"] as? [[String: Any]])
+                    ?? (dict["rows"] as? [[String: Any]])
+                    ?? (dict["items"] as? [[String: Any]])
+                    ?? (nestedData?["quotas"] as? [[String: Any]])
+                    ?? (nestedData?["limits"] as? [[String: Any]])
+                    ?? []
+                limits = parseFlatCLIRows(rows)
             }
         } else if let list = object as? [[String: Any]] {
-            rows = list
+            limits = parseFlatCLIRows(list)
         } else {
             throw ProviderConnectionError.invalidResponse
         }
 
+        var seen: Set<String> = []
+        limits = limits.filter { seen.insert("\($0.groupID)|\($0.id)").inserted }
+        guard !limits.isEmpty else { throw ProviderConnectionError.invalidResponse }
+        return ConnectedUsage(limits: limits, account: account, accountID: account, plan: plan, updatedAt: Date())
+    }
+
+    private static func parseFlatCLIRows(_ rows: [[String: Any]]) -> [ConnectedLimit] {
         var limits: [ConnectedLimit] = []
         for (index, row) in rows.enumerated() {
             if let disabled = row["disabled"] as? Bool, disabled { continue }
@@ -129,25 +190,6 @@ enum AntigravityConnection {
                 ?? (row["name"] as? String)
                 ?? "Usage"
             let id = (row["bucketId"] as? String) ?? (row["id"] as? String) ?? "\(groupID)-\(rawLabel)-\(index)"
-            let usedFraction: Double? = {
-                if let rem = numericDouble(row["remainingFraction"] ?? row["remaining_fraction"]),
-                   let clamped = ProviderPayload.fraction(rem) {
-                    return 1 - clamped
-                }
-                if let remPct = numericDouble(row["remainingPercent"] ?? row["remaining_percent"] ?? row["remainingPct"]),
-                   remPct.isFinite, (0...100).contains(remPct) {
-                    return 1 - (remPct / 100.0)
-                }
-                if let used = numericDouble(row["usedFraction"] ?? row["used_fraction"]),
-                   let clamped = ProviderPayload.fraction(used) {
-                    return clamped
-                }
-                if let usedPct = numericDouble(row["usedPercent"] ?? row["used_percent"]),
-                   usedPct.isFinite, (0...100).contains(usedPct) {
-                    return usedPct / 100.0
-                }
-                return nil
-            }()
             let resetRaw = (row["resetAt"] as? String)
                 ?? (row["reset_at"] as? String)
                 ?? (row["resetTime"] as? String)
@@ -157,17 +199,34 @@ enum AntigravityConnection {
             limits.append(ConnectedLimit(
                 id: id,
                 label: shortLabel(rawLabel, kind: kind),
-                usedFraction: usedFraction,
+                usedFraction: extractUsedFraction(from: row),
                 resetAt: ProviderPayload.date(resetRaw),
                 groupID: groupID,
                 groupLabel: groupLabel,
                 kind: kind
             ))
         }
-        var seen: Set<String> = []
-        limits = limits.filter { seen.insert("\($0.groupID)|\($0.id)").inserted }
-        guard !limits.isEmpty else { throw ProviderConnectionError.invalidResponse }
-        return ConnectedUsage(limits: limits, account: account, accountID: account, plan: plan, updatedAt: Date())
+        return limits
+    }
+
+    private static func extractUsedFraction(from dict: [String: Any]) -> Double? {
+        if let rem = numericDouble(dict["remaining_fraction"] ?? dict["remainingFraction"]),
+           let clamped = ProviderPayload.fraction(rem) {
+            return 1 - clamped
+        }
+        if let remPct = numericDouble(dict["remainingPercent"] ?? dict["remaining_percent"] ?? dict["remainingPct"]),
+           remPct.isFinite, (0...100).contains(remPct) {
+            return 1 - (remPct / 100.0)
+        }
+        if let used = numericDouble(dict["used_fraction"] ?? dict["usedFraction"]),
+           let clamped = ProviderPayload.fraction(used) {
+            return clamped
+        }
+        if let usedPct = numericDouble(dict["usedPercent"] ?? dict["used_percent"]),
+           usedPct.isFinite, (0...100).contains(usedPct) {
+            return usedPct / 100.0
+        }
+        return nil
     }
 
     private static func numericDouble(_ value: Any?) -> Double? {

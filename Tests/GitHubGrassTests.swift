@@ -54,6 +54,41 @@ struct GitHubGrassTests {
         expect(abs((cliUsage.limits[1].usedFraction ?? 0) - 0.60) < 0.0001 && cliUsage.limits[1].kind == .weekly,
                "agy usage --json detects weekly limit")
 
+        // Real agy CLI v1.6.1 `command.data.groups` schema
+        let agy16Payload = Data(#"""
+        {
+          "conversation_id": "",
+          "status": "SUCCESS",
+          "command": {
+            "name": "usage",
+            "data": {
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "buckets": [
+                    {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.89, "reset_time": "2099-01-07T00:00:00Z"},
+                    {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.84, "reset_time": "2099-01-01T05:00:00Z"}
+                  ]
+                },
+                {
+                  "name": "Claude and GPT models",
+                  "buckets": [
+                    {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1},
+                    {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """#.utf8)
+        let agy16 = try AntigravityConnection.parseCLIUsage(agy16Payload)
+        expect(agy16.limits.count == 4, "agy v1.6 command.data.groups parses all 4 buckets")
+        expect(agy16.limits[0].id == "gemini-weekly" && agy16.limits[0].kind == .weekly && abs((agy16.limits[0].usedFraction ?? 0) - 0.11) < 0.0001,
+               "agy v1.6 weekly bucket converts remaining_fraction")
+        expect(agy16.limits[1].id == "gemini-5h" && agy16.limits[1].kind == .session && abs((agy16.limits[1].usedFraction ?? 0) - 0.16) < 0.0001 && agy16.limits[1].resetAt != nil,
+               "agy v1.6 5h bucket maps window=5h to .session with reset_time")
+
         // 3. Antigravity desktop conversation root discovery
         let fakeHome = FileManager.default.temporaryDirectory.appendingPathComponent("agy-home-\(UUID().uuidString)")
         let roots = AntigravityLogReader.defaultRoots(home: fakeHome)
