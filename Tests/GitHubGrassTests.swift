@@ -134,6 +134,8 @@ struct GitHubGrassTests {
         let svg = GitHubGrassExporter.renderSVG(records: recordsNoCost, year: 2026, now: d3, timeZone: tz)
         expect(svg.contains("<svg") && svg.contains("AI Token Grass · 2026") && svg.contains("Antigravity"),
                "renders valid SVG heatmap with provider breakdown")
+        expect(svg.contains("#E07A5F") && svg.contains("#10B981") && svg.contains("#B69CFF"),
+               "uses distinct brand colors for Claude, Codex, and Antigravity cells and split strips")
 
         let readme = GitHubGrassExporter.renderREADME(records: recordsNoCost, year: 2026, includeCost: false, now: d3, timeZone: tz)
         expect(readme.contains("![AI Token Grass](./ai-usage-grass.svg)") && !readme.contains("Est. API-Equivalent Value"),

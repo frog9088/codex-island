@@ -258,7 +258,31 @@ enum GitHubGrassExporter {
         return "\(n)"
     }
 
-    /// Generates a standalone dark-mode GitHub-style SVG heatmap for the calendar year.
+    static func providerHexColor(_ providerKey: String) -> String {
+        switch providerKey.lowercased() {
+        case "claude":      return "#E07A5F" // Warm terracotta coral
+        case "codex":       return "#10B981" // Crisp OpenAI emerald
+        case "antigravity": return "#B69CFF" // Antigravity lavender violet
+        case "grok":        return "#F59E0B" // Amber gold
+        case "muse":        return "#3B82F6" // Azure blue
+        default:            return "#39D353"
+        }
+    }
+
+    static func providerDisplayName(_ providerKey: String) -> String {
+        switch providerKey.lowercased() {
+        case "claude":      return "Claude"
+        case "codex":       return "Codex"
+        case "antigravity": return "Antigravity"
+        case "grok":        return "Grok"
+        case "muse":        return "Muse"
+        default:            return providerKey.capitalized
+        }
+    }
+
+    /// Generates a standalone dark-mode GitHub-style SVG heatmap colored by each day's
+    /// dominant AI provider, with fill opacity scaled to token volume and a proportional
+    /// bottom split bar on multi-provider days.
     static func renderSVG(
         records: [GitHubGrassDailyRecord],
         year: Int,
@@ -286,10 +310,10 @@ enum GitHubGrassExporter {
 
         let startWeekday = cal.component(.weekday, from: start) - 1 // 0=Sun
         let totalWeeks = (startWeekday + dayCount + 6) / 7
-        let width = max(720, leftPad * 2 + totalWeeks * step - gap)
-        let height = topPad + 7 * step + 34
+        let width = max(775, leftPad * 2 + totalWeeks * step - gap)
+        let height = topPad + 7 * step + 38
 
-        let palette = ["#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"]
+        let opacities = [1.0, 0.30, 0.52, 0.76, 0.98]
         let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
         var monthLabels = ""
@@ -302,6 +326,7 @@ enum GitHubGrassExporter {
             }
         }
 
+        var defs = "<defs>\n"
         var cells = ""
         for offset in 0..<dayCount {
             guard let day = cal.date(byAdding: .day, value: offset, to: start) else { continue }
@@ -309,44 +334,96 @@ enum GitHubGrassExporter {
             let record = byDate[key]
             let tokens = record?.totalTokens ?? 0
             let level = intensityLevel(tokens: tokens, allNonZeroTotals: nonZero)
-            let fill = palette[min(max(level, 0), 4)]
             let col = (startWeekday + offset) / 7
             let row = (startWeekday + offset) % 7
             let x = leftPad + col * step
             let y = topPad + row * step
-            let detail: String
+
             if let record, tokens > 0 {
-                let parts = record.providers.sorted { $0.value > $1.value }.map {
-                    "\($0.key.capitalized) \(formatCompactTokens($0.value))"
+                let sortedProviders = record.providers
+                    .filter { $0.value > 0 }
+                    .sorted { lhs, rhs in
+                        lhs.value != rhs.value ? lhs.value > rhs.value : lhs.key < rhs.key
+                    }
+                let leadingKey = sortedProviders.first?.key ?? "claude"
+                let baseHex = providerHexColor(leadingKey)
+                let fillOpacity = opacities[min(max(level, 1), 4)]
+                let parts = sortedProviders.map {
+                    "\(providerDisplayName($0.key)) \(formatCompactTokens($0.value))"
                 }.joined(separator: ", ")
-                detail = "\(key): \(formatCompactTokens(tokens)) tokens (\(parts))"
+                let detail = "\(key): \(formatCompactTokens(tokens)) tokens (\(parts))"
+
+                if sortedProviders.count > 1 {
+                    let clipID = "c\(offset)"
+                    defs += "  <clipPath id=\"\(clipID)\"><rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\"/></clipPath>\n"
+                    cells += "<g><title>\(escapeXML(detail))</title>"
+                    cells += "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\" fill=\"#161b22\"/>"
+                    cells += "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\" fill=\"\(baseHex)\" fill-opacity=\"\(String(format: "%.2f", fillOpacity))\"/>"
+                    cells += "<g clip-path=\"url(#\(clipID))\">"
+                    var segX = Double(x)
+                    let stripY = Double(y) + Double(cellSize) - 2.6
+                    for (pKey, pTokens) in sortedProviders {
+                        let segW = Double(cellSize) * (Double(pTokens) / Double(tokens))
+                        let pHex = providerHexColor(pKey)
+                        cells += "<rect x=\"\(String(format: "%.2f", segX))\" y=\"\(String(format: "%.2f", stripY))\" width=\"\(String(format: "%.2f", max(segW, 0.8)))\" height=\"2.6\" fill=\"\(pHex)\" fill-opacity=\"0.98\"/>"
+                        segX += segW
+                    }
+                    cells += "</g>"
+                    cells += "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\" fill=\"none\" stroke=\"#ffffff\" stroke-opacity=\"0.08\" stroke-width=\"0.5\"/>"
+                    cells += "</g>\n"
+                } else {
+                    cells += "<g><title>\(escapeXML(detail))</title>"
+                    cells += "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\" fill=\"#161b22\"/>"
+                    cells += "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\" fill=\"\(baseHex)\" fill-opacity=\"\(String(format: "%.2f", fillOpacity))\" stroke=\"#ffffff\" stroke-opacity=\"0.07\" stroke-width=\"0.5\"/>"
+                    cells += "</g>\n"
+                }
             } else {
-                detail = "\(key): 0 tokens"
+                let detail = "\(key): 0 tokens"
+                cells += "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\" fill=\"#161b22\" stroke=\"#ffffff\" stroke-opacity=\"0.04\" stroke-width=\"0.5\"><title>\(escapeXML(detail))</title></rect>\n"
             }
-            cells += "<rect x=\"\(x)\" y=\"\(y)\" width=\"\(cellSize)\" height=\"\(cellSize)\" rx=\"2.5\" fill=\"\(fill)\" stroke=\"#ffffff\" stroke-opacity=\"0.05\" stroke-width=\"0.5\"><title>\(escapeXML(detail))</title></rect>\n"
+        }
+        defs += "</defs>\n"
+
+        // Bottom legend: color-coded provider dots on the left + intensity scale on the right
+        let legendY = topPad + 7 * step + 20
+        var legend = ""
+        let sortedTotals = summary.providers
+            .filter { $0.value > 0 }
+            .sorted { lhs, rhs in lhs.value != rhs.value ? lhs.value > rhs.value : lhs.key < rhs.key }
+        if sortedTotals.isEmpty {
+            legend += "<text x=\"\(leftPad)\" y=\"\(legendY)\" fill=\"#8b949e\" font-size=\"10\" font-family=\"-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif\">No token activity yet</text>\n"
+        } else {
+            var lx = leftPad
+            for (pKey, pTokens) in sortedTotals {
+                let hex = providerHexColor(pKey)
+                let label = "\(providerDisplayName(pKey)) \(formatCompactTokens(pTokens))"
+                legend += "<circle cx=\"\(lx + 4)\" cy=\"\(String(format: "%.1f", Double(legendY) - 3.5))\" r=\"3.5\" fill=\"\(hex)\"/>"
+                legend += "<text x=\"\(lx + 11)\" y=\"\(legendY)\" fill=\"#c9d1d9\" font-size=\"10\" font-family=\"-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif\">\(escapeXML(label))</text>\n"
+                lx += Int(Double(label.count) * 5.8) + 22
+            }
         }
 
-        let providerSummary = summary.providers
-            .sorted { $0.value > $1.value }
-            .map { "\($0.key.capitalized) \(formatCompactTokens($0.value))" }
-            .joined(separator: " · ")
-
-        let legendY = topPad + 7 * step + 18
-        var legend = "<text x=\"\(leftPad)\" y=\"\(legendY)\" fill=\"#8b949e\" font-size=\"10\" font-family=\"-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif\">\(escapeXML(providerSummary.isEmpty ? "No token activity yet" : providerSummary))</text>\n"
         let legendRight = width - leftPad
+        let leadingOverallHex = providerHexColor(sortedTotals.first?.key ?? "claude")
         legend += "<text x=\"\(legendRight - 108)\" y=\"\(legendY)\" fill=\"#8b949e\" font-size=\"10\" font-family=\"-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif\">Less</text>\n"
         for idx in 0..<5 {
-            let x = legendRight - 82 + idx * 12
-            legend += "<rect x=\"\(x)\" y=\"\(legendY - 8)\" width=\"9\" height=\"9\" rx=\"2\" fill=\"\(palette[idx])\"/>\n"
+            let sx = legendRight - 82 + idx * 12
+            if idx == 0 {
+                legend += "<rect x=\"\(sx)\" y=\"\(legendY - 8)\" width=\"9\" height=\"9\" rx=\"2\" fill=\"#161b22\" stroke=\"#ffffff\" stroke-opacity=\"0.08\" stroke-width=\"0.5\"/>\n"
+            } else {
+                legend += "<rect x=\"\(sx)\" y=\"\(legendY - 8)\" width=\"9\" height=\"9\" rx=\"2\" fill=\"#161b22\"/>"
+                legend += "<rect x=\"\(sx)\" y=\"\(legendY - 8)\" width=\"9\" height=\"9\" rx=\"2\" fill=\"\(leadingOverallHex)\" fill-opacity=\"\(String(format: "%.2f", opacities[idx]))\"/>\n"
+            }
         }
         legend += "<text x=\"\(legendRight - 20)\" y=\"\(legendY)\" fill=\"#8b949e\" font-size=\"10\" font-family=\"-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif\">More</text>\n"
 
         let headline = "\(formatCompactTokens(summary.totalTokens)) tokens · \(summary.activeDays) active days · \(summary.currentStreak)d streak"
         return """
         <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)" viewBox="0 0 \(width) \(height)" role="img" aria-label="AI Token Usage \(year)">
+          \(defs)
           <rect width="\(width)" height="\(height)" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
           <text x="\(leftPad)" y="24" fill="#f0f6fc" font-size="13" font-weight="600" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">AI Token Grass · \(year)</text>
-          <text x="\(width - leftPad)" y="24" text-anchor="end" fill="#39d353" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">\(escapeXML(headline))</text>
+          <text x="\(width - leftPad)" y="24" text-anchor="end" fill="#e6edf3" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">\(escapeXML(headline))</text>
           \(monthLabels)
           \(cells)
           \(legend)
