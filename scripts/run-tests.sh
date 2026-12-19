@@ -240,3 +240,28 @@ bash scripts/test-sparkline.sh
 bash scripts/test-charts.sh
 
 bash scripts/test-enterprise.sh
+
+swiftc \
+  -parse-as-library \
+  -o "$OUT_DIR/github-grass-tests" \
+  Sources/Model/IslandProvider.swift \
+  Sources/Model/ProviderVisibilityStore.swift \
+  Sources/Model/UsageDisplayModeStore.swift \
+  Sources/Usage/AppUsage.swift \
+  Sources/Usage/ConnectedUsage.swift \
+  Sources/Usage/GrokConnection.swift \
+  Sources/Usage/AntigravityConnection.swift \
+  Sources/Cost/TokenEvent.swift \
+  Sources/Cost/LocalCostScan.swift \
+  Sources/Cost/ProtobufFields.swift \
+  Sources/Cost/T3LogRoots.swift \
+  Sources/Cost/AntigravityLogReader.swift \
+  Sources/Cost/CostBucketing.swift \
+  Sources/Cost/CostUsage.swift \
+  Sources/Model/AppLanguageStore.swift \
+  Sources/Localization/L10n.swift \
+  Sources/Sharing/GitHubGrassExporter.swift \
+  Sources/Sharing/GitHubGrassSyncer.swift \
+  Tests/GitHubGrassTests.swift
+
+"$OUT_DIR/github-grass-tests"

@@ -35,9 +35,147 @@ enum AntigravityConnection {
     }
 
     static func fetch() async throws -> ConnectedUsage {
+        // Prefer the documented `agy usage --json` CLI command (v1.5.22+) so agy
+        // handles token refresh and plan formatting natively without touching Keychain.
+        if let executable = findCLIBinary(),
+           let cliUsage = try? await fetchViaCLI(executable: executable) {
+            return cliUsage
+        }
         let data = try await Task.detached(priority: .utility) { try readCLICredential() }.value
         try Task.checkCancellation()
         return try await fetch(credentialData: data, send: send)
+    }
+
+    static func findCLIBinary() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let paths = ["\(home)/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+            + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { "\($0)/agy" }
+        return paths.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Invokes `agy usage --json` in a bounded subprocess and parses the JSON payload.
+    static func fetchViaCLI(executable: String) async throws -> ConnectedUsage {
+        let data = try await Task.detached(priority: .utility) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = ["usage", "--json"]
+            process.currentDirectoryURL = FileManager.default.temporaryDirectory
+            let stdout = Pipe()
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = stdout
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+            let output = stdout.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            timeout.cancel()
+            guard process.terminationStatus == 0, !output.isEmpty else {
+                throw ProviderConnectionError.unavailable
+            }
+            return output
+        }.value
+        try Task.checkCancellation()
+        return try parseCLIUsage(data)
+    }
+
+    /// Parses documented `agy usage --json` payloads (both group/bucket and flat quota row schemas).
+    static func parseCLIUsage(_ data: Data) throws -> ConnectedUsage {
+        if let parsed = try? parse(data) {
+            return parsed
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) else {
+            throw ProviderConnectionError.invalidResponse
+        }
+        let rows: [[String: Any]]
+        var plan: String?
+        var account: String?
+        if let dict = object as? [String: Any] {
+            plan = (dict["plan"] as? String) ?? (dict["tier"] as? String)
+                ?? ((dict["plan"] as? [String: Any])?["name"] as? String)
+            account = (dict["email"] as? String) ?? (dict["account"] as? String)
+                ?? (dict["project"] as? String)
+            if let list = (dict["quotas"] as? [[String: Any]])
+                ?? (dict["limits"] as? [[String: Any]])
+                ?? (dict["rows"] as? [[String: Any]])
+                ?? (dict["items"] as? [[String: Any]]) {
+                rows = list
+            } else if let nested = dict["data"] as? [String: Any],
+                      let list = (nested["quotas"] as? [[String: Any]])
+                          ?? (nested["limits"] as? [[String: Any]]) {
+                rows = list
+            } else {
+                throw ProviderConnectionError.invalidResponse
+            }
+        } else if let list = object as? [[String: Any]] {
+            rows = list
+        } else {
+            throw ProviderConnectionError.invalidResponse
+        }
+
+        var limits: [ConnectedLimit] = []
+        for (index, row) in rows.enumerated() {
+            if let disabled = row["disabled"] as? Bool, disabled { continue }
+            let groupLabel = (row["modelGroup"] as? String)
+                ?? (row["model_group"] as? String)
+                ?? (row["group"] as? String)
+                ?? (row["groupLabel"] as? String)
+                ?? (row["group_name"] as? String)
+            let groupID = (row["groupId"] as? String) ?? (row["group_id"] as? String) ?? groupLabel ?? "default"
+            let rawLabel = (row["limit"] as? String)
+                ?? (row["window"] as? String)
+                ?? (row["displayName"] as? String)
+                ?? (row["label"] as? String)
+                ?? (row["name"] as? String)
+                ?? "Usage"
+            let id = (row["bucketId"] as? String) ?? (row["id"] as? String) ?? "\(groupID)-\(rawLabel)-\(index)"
+            let usedFraction: Double? = {
+                if let rem = numericDouble(row["remainingFraction"] ?? row["remaining_fraction"]),
+                   let clamped = ProviderPayload.fraction(rem) {
+                    return 1 - clamped
+                }
+                if let remPct = numericDouble(row["remainingPercent"] ?? row["remaining_percent"] ?? row["remainingPct"]),
+                   remPct.isFinite, (0...100).contains(remPct) {
+                    return 1 - (remPct / 100.0)
+                }
+                if let used = numericDouble(row["usedFraction"] ?? row["used_fraction"]),
+                   let clamped = ProviderPayload.fraction(used) {
+                    return clamped
+                }
+                if let usedPct = numericDouble(row["usedPercent"] ?? row["used_percent"]),
+                   usedPct.isFinite, (0...100).contains(usedPct) {
+                    return usedPct / 100.0
+                }
+                return nil
+            }()
+            let resetRaw = (row["resetAt"] as? String)
+                ?? (row["reset_at"] as? String)
+                ?? (row["resetTime"] as? String)
+                ?? (row["reset_time"] as? String)
+                ?? (row["resetsAt"] as? String)
+            let kind = limitKind(rawLabel)
+            limits.append(ConnectedLimit(
+                id: id,
+                label: shortLabel(rawLabel, kind: kind),
+                usedFraction: usedFraction,
+                resetAt: ProviderPayload.date(resetRaw),
+                groupID: groupID,
+                groupLabel: groupLabel,
+                kind: kind
+            ))
+        }
+        var seen: Set<String> = []
+        limits = limits.filter { seen.insert("\($0.groupID)|\($0.id)").inserted }
+        guard !limits.isEmpty else { throw ProviderConnectionError.invalidResponse }
+        return ConnectedUsage(limits: limits, account: account, accountID: account, plan: plan, updatedAt: Date())
+    }
+
+    private static func numericDouble(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String { return Double(s.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespaces)) }
+        return nil
     }
 
     static func fetch(credentialData: Data,
@@ -148,7 +286,7 @@ enum AntigravityConnection {
     private static func limitKind(_ label: String) -> ConnectedLimitKind {
         let value = label.lowercased()
         if value.contains("week") || value.contains("7d") { return .weekly }
-        if value.contains("five") || value.contains("5h") || value.contains("5 hour") { return .session }
+        if value.contains("five") || value.contains("5h") || value.contains("5 hour") || value.contains("5-hour") { return .session }
         return .other
     }
 

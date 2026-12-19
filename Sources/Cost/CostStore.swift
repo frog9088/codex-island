@@ -148,6 +148,8 @@ final class CostStore: ObservableObject {
         }
         connectedCosts[provider] = displayed
         connectedUpdated[provider] = Date()
+        persist()
+        if !loading { GitHubGrassStore.shared.maybeAutoSync() }
     }
 
     private func commitClaude(_ cost: ProviderCost, saveError: String?) {
@@ -157,6 +159,7 @@ final class CostStore: ObservableObject {
         self.claudeLoading = false
         self.lastUpdated = Date()
         persist()
+        if !loading { GitHubGrassStore.shared.maybeAutoSync() }
     }
 
     private func commitCodex(_ cost: ProviderCost, saveError: String?) {
@@ -166,6 +169,7 @@ final class CostStore: ObservableObject {
         self.codexLoading = false
         self.lastUpdated = Date()
         persist()
+        if !loading { GitHubGrassStore.shared.maybeAutoSync() }
     }
 
     func startAutoRefresh() {
@@ -315,11 +319,44 @@ final class CostStore: ObservableObject {
         var claudeDailyTokens: [DailyTokenBucket]
         var codexDailyTokens: [DailyTokenBucket]
         var lastUpdated: Date?
+        var connected: [String: CachedProviderCost]?
+
+        struct CachedProviderCost: Codable {
+            var todayDollars: Double
+            var monthDollars: Double
+            var todayTokens: Int
+            var monthTokens: Int
+            var todayBillable: Int
+            var monthBillable: Int
+            var todaySeries: [Double]
+            var monthSeries: [Double]
+            var todayUnknown: [String]
+            var monthUnknown: [String]
+            var dailyTokens: [DailyTokenBucket]
+            var updatedAt: Date?
+        }
     }
 
     /// Encodes the full snapshot as a single Data value — 1 write vs. the
     /// previous 12-key dict, halving UserDefaults churn per refresh cycle.
     private func persist() {
+        var encodedConnected: [String: CacheSnapshot.CachedProviderCost] = [:]
+        for (provider, cost) in connectedCosts where cost.today.error == nil || cost.month.error == nil || !cost.dailyTokens.isEmpty {
+            encodedConnected[provider.rawValue] = CacheSnapshot.CachedProviderCost(
+                todayDollars: cost.today.dollars,
+                monthDollars: cost.month.dollars,
+                todayTokens: cost.today.tokens,
+                monthTokens: cost.month.tokens,
+                todayBillable: cost.today.billableTokens,
+                monthBillable: cost.month.billableTokens,
+                todaySeries: cost.today.series,
+                monthSeries: cost.month.series,
+                todayUnknown: cost.today.unknownModels,
+                monthUnknown: cost.month.unknownModels,
+                dailyTokens: cost.dailyTokens,
+                updatedAt: connectedUpdated[provider]
+            )
+        }
         let snap = CacheSnapshot(
             claudeToday: claude.today.dollars,
             claudeMonth: claude.month.dollars,
@@ -343,7 +380,8 @@ final class CostStore: ObservableObject {
             codexMonthUnknown: codex.month.unknownModels,
             claudeDailyTokens: claude.dailyTokens,
             codexDailyTokens: codex.dailyTokens,
-            lastUpdated: lastUpdated
+            lastUpdated: lastUpdated,
+            connected: encodedConnected.isEmpty ? nil : encodedConnected
         )
         if let data = try? Self.cacheEncoder.encode(snap) {
             UserDefaults.standard.set(data, forKey: Self.cacheKey)
@@ -379,6 +417,26 @@ final class CostStore: ObservableObject {
                               unknownModels: snap.codexMonthUnknown),
             dailyTokens: snap.codexDailyTokens
         )
+        if let cachedConnected = snap.connected {
+            for (raw, item) in cachedConnected {
+                guard let provider = IslandProvider(rawValue: raw), !provider.usesLegacyUsage else { continue }
+                self.connectedCosts[provider] = ProviderCost(
+                    today: CostWindow(dollars: item.todayDollars, tokens: item.todayTokens,
+                                      billableTokens: item.todayBillable,
+                                      series: item.todaySeries, label: "Today", error: nil,
+                                      unknownModels: item.todayUnknown),
+                    month: CostWindow(dollars: item.monthDollars, tokens: item.monthTokens,
+                                      billableTokens: item.monthBillable,
+                                      series: item.monthSeries,
+                                      label: CostBucketing.currentMonthLabel(), error: nil,
+                                      unknownModels: item.monthUnknown),
+                    dailyTokens: item.dailyTokens
+                )
+                if let updated = item.updatedAt {
+                    self.connectedUpdated[provider] = updated
+                }
+            }
+        }
         self.lastUpdated = snap.lastUpdated
     }
 }

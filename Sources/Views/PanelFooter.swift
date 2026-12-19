@@ -43,6 +43,7 @@ struct PanelFooter: View {
 
                     if screenPref.screen == .overview {
                         WeeklyCardButton()
+                        GitHubGrassButton()
                     }
 
                     Spacer()
@@ -172,27 +173,27 @@ struct PanelFooter: View {
 
     private var activeLoading: Bool {
         switch screenPref.screen {
-        case .usage: return usageStore.loading || visibility.selected.contains { connections.loading.contains($0) }
-        case .cost, .overview: return visibility.selected.contains { costStore.isLoading($0) }
+        case .usage: return usageStore.loading || visibility.panelProviders.contains { connections.loading.contains($0) }
+        case .cost, .overview: return visibility.panelProviders.contains { costStore.isLoading($0) }
         }
     }
 
     private var activeLastUpdated: Date? {
         switch screenPref.screen {
         case .usage:
-            let dates = visibility.selected.compactMap { provider in
+            let dates = visibility.panelProviders.compactMap { provider in
                 provider.usesLegacyUsage ? usageStore.lastUpdated : connections.snapshot(provider).updatedAt
             }
-            return dates.count == visibility.selected.count ? dates.min() : nil
+            return dates.min()
         case .cost, .overview:
-            let dates = visibility.selected.compactMap { costStore.updatedAt($0) }
-            return dates.count == visibility.selected.count ? dates.min() : nil
+            let dates = visibility.panelProviders.compactMap { costStore.updatedAt($0) }
+            return dates.min()
         }
     }
 
     private var localNotice: String? {
         guard screenPref.screen != .usage else { return nil }
-        return visibility.selected.compactMap { costStore.localNotices[$0] }.first
+        return visibility.panelProviders.compactMap { costStore.localNotices[$0] }.first
     }
 
     private var connectionNeedsAttention: Bool {
@@ -262,7 +263,7 @@ struct PanelFooter: View {
     private func triggerRefresh() {
         switch screenPref.screen {
         case .usage:
-            for provider in visibility.selected where !provider.usesLegacyUsage {
+            for provider in visibility.panelProviders where !provider.usesLegacyUsage {
                 connections.refresh(provider, manually: true)
             }
             usageStore.refresh()

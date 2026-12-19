@@ -11,23 +11,28 @@ final class ProviderConnectionStore: ObservableObject {
     private var lastAttempt: [IslandProvider: Date] = [:]
     private var cooldown: [IslandProvider: Date] = [:]
     private var selection: AnyCancellable?
-    private var selectedProviders = Set(ProviderVisibilityStore.shared.selected)
+    private var selectedProviders = Set(ProviderVisibilityStore.shared.panelProviders)
 
     private init() {
-        selection = ProviderVisibilityStore.shared.$selected
-            .dropFirst().receive(on: RunLoop.main).sink { [weak self] selected in
-                guard let self else { return }
-                let next = Set(selected)
-                guard next != self.selectedProviders else { return }
-                for provider in self.selectedProviders.subtracting(next) {
-                    self.tasks.removeValue(forKey: provider)?.cancel()
-                    self.generations.removeValue(forKey: provider)
-                    self.loading.remove(provider)
-                    self.lastAttempt.removeValue(forKey: provider)
-                }
-                self.selectedProviders = next
-                UsageStore.shared.refreshForSelectionChange()
+        selection = Publishers.CombineLatest(
+            ProviderVisibilityStore.shared.$selected,
+            ProviderVisibilityStore.shared.$panelExtras
+        )
+        .dropFirst()
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _, _ in
+            guard let self else { return }
+            let next = Set(ProviderVisibilityStore.shared.panelProviders)
+            guard next != self.selectedProviders else { return }
+            for provider in self.selectedProviders.subtracting(next) {
+                self.tasks.removeValue(forKey: provider)?.cancel()
+                self.generations.removeValue(forKey: provider)
+                self.loading.remove(provider)
+                self.lastAttempt.removeValue(forKey: provider)
             }
+            self.selectedProviders = next
+            UsageStore.shared.refreshForSelectionChange()
+        }
     }
 
     func snapshot(_ provider: IslandProvider) -> ConnectedUsage {
@@ -35,7 +40,7 @@ final class ProviderConnectionStore: ObservableObject {
             ? "Sign in with Muse Code to connect your subscription."
             : provider == .grok
             ? "Sign in with Grok CLI to connect your subscription."
-            : "Sign in with agy CLI to connect your subscription.", needsLogin: true)
+            : "Install and sign in with agy CLI for live quotas. Desktop token usage is tracked locally.", needsLogin: true)
     }
 
     func limits(_ provider: IslandProvider) -> [ConnectedLimit] {
@@ -52,7 +57,7 @@ final class ProviderConnectionStore: ObservableObject {
     }
 
     func refreshSelected() {
-        for provider in ProviderVisibilityStore.shared.selected where !provider.usesLegacyUsage {
+        for provider in ProviderVisibilityStore.shared.panelProviders where !provider.usesLegacyUsage {
             refresh(provider)
         }
     }
@@ -142,10 +147,18 @@ final class ProviderConnectionStore: ObservableObject {
                         : provider == .grok ? "Could not read Grok usage. Try refreshing the connection."
                         : "Could not read Antigravity usage. Check your agy CLI login, then refresh."
                 }
-                snapshots[provider] = provider == .muse
-                    ? MuseConnection.failedSnapshot(previous: snapshots[provider], failure: museFailure,
+                if provider == .muse {
+                    snapshots[provider] = MuseConnection.failedSnapshot(previous: snapshots[provider], failure: museFailure,
                         message: message, needsLogin: needsLogin)
-                    : ConnectedUsage(message: message, needsLogin: needsLogin)
+                } else if !needsLogin, let previous = snapshots[provider], !previous.limits.isEmpty {
+                    // Preserve the last valid reading on transient network/rate-limit errors.
+                    var preserved = previous
+                    preserved.message = message
+                    preserved.refreshFailed = true
+                    snapshots[provider] = preserved
+                } else {
+                    snapshots[provider] = ConnectedUsage(message: message, needsLogin: needsLogin)
+                }
             }
         }
     }

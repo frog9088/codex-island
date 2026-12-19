@@ -6,26 +6,66 @@ import AppKit
 /// while this row swipes between usage and cost screens.
 struct UsageView: View {
     @ObservedObject private var store = UsageStore.shared
+    @ObservedObject private var connections = ProviderConnectionStore.shared
     @ObservedObject private var pref = StylePref.shared
     @ObservedObject private var visibility = ProviderVisibilityStore.shared
 
     private var style: ChartStyle { pref.style }
+
+    private var extraPairs: [(IslandProvider, IslandProvider?)] {
+        let extras = visibility.extraPanelProviders
+        return stride(from: 0, to: extras.count, by: 2).map { index in
+            (extras[index], index + 1 < extras.count ? extras[index + 1] : nil)
+        }
+    }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 0) {
-            providerBlock(visibility.left)
-            if let right = visibility.right {
-                providerBlock(right)
-            } else if let legacy = visibility.left.legacy {
-                PerModelBreakdown(provider: legacy, metric: .tokens)
-                    .frame(maxWidth: .infinity, alignment: .top)
-                    .padding(.horizontal, IslandPanelLayout.columnInset)
-            } else {
-                Color.clear.frame(maxWidth: .infinity)
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 0) {
+                providerBlock(visibility.left)
+                if let right = visibility.right {
+                    providerBlock(right)
+                } else if let legacy = visibility.left.legacy {
+                    PerModelBreakdown(provider: legacy, metric: .tokens)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                        .padding(.horizontal, IslandPanelLayout.columnInset)
+                } else {
+                    Color.clear.frame(maxWidth: .infinity)
+                }
+            }
+            .frame(minHeight: IslandPanelLayout.tileHeight, alignment: .center)
+            .overlay { hairline.allowsHitTesting(false) }
+
+            ForEach(Array(extraPairs.enumerated()), id: \.offset) { _, pair in
+                rowDivider
+                HStack(alignment: .top, spacing: 0) {
+                    extraProviderColumn(pair.0)
+                    if let second = pair.1 {
+                        extraProviderColumn(second)
+                    } else {
+                        PerModelBreakdown(provider: pair.0, metric: .tokens)
+                            .frame(maxWidth: .infinity, alignment: .top)
+                            .padding(.horizontal, IslandPanelLayout.columnInset)
+                            .padding(.top, 26)
+                    }
+                }
+                .frame(minHeight: IslandPanelLayout.tileHeight + 24, alignment: .center)
+                .overlay { hairline.allowsHitTesting(false) }
             }
         }
-        .frame(minHeight: IslandPanelLayout.tileHeight, alignment: .center)
-        .overlay { hairline.allowsHitTesting(false) }
         .padding(.horizontal, IslandPanelLayout.horizontalInset)
+    }
+
+    private func extraProviderColumn(_ provider: IslandProvider) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ExtraProviderHeader(provider: provider,
+                                plan: provider == .claude ? store.claude.plan
+                                    : provider == .codex ? store.codex.plan
+                                    : connections.snapshot(provider).plan)
+                .padding(.horizontal, IslandPanelLayout.columnInset)
+            providerBlock(provider)
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     @ViewBuilder
@@ -38,6 +78,15 @@ struct UsageView: View {
         }
     }
 
+    private var rowDivider: some View {
+        LinearGradient(
+            colors: [.clear, .white.opacity(0.07), .white.opacity(0.07), .clear],
+            startPoint: .leading, endPoint: .trailing
+        )
+        .frame(height: 1)
+        .padding(.vertical, 8)
+    }
+
     private var hairline: some View {
         Rectangle()
             .fill(LinearGradient(
@@ -46,6 +95,36 @@ struct UsageView: View {
             ))
             .frame(width: 1)
             .padding(.vertical, 8)
+    }
+}
+
+/// Compact inline provider header for extra rows below the primary 2-slot notch header.
+struct ExtraProviderHeader: View {
+    let provider: IslandProvider
+    let plan: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProviderMark(provider: provider)
+                .scaleEffect(0.75)
+                .frame(width: 15, height: 15)
+            Text(provider.name)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.90))
+                .lineLimit(1)
+            if let plan = provider.planDisplayName(plan) {
+                Text(plan.uppercased())
+                    .font(Typography.chip)
+                    .tracking(0.6)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1.5)
+                    .background(RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.06)))
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 20)
     }
 }
 

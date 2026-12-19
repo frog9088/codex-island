@@ -131,7 +131,7 @@ final class AlertEngine: ObservableObject {
             ),
         ] + IslandProvider.allCases.filter { !$0.usesLegacyUsage }.map { provider in
             let limit = ProviderConnectionStore.shared.primary(provider)
-            return AlertDecision.WindowInput.connected(provider: provider, visible: visibility.selected.contains(provider),
+            return AlertDecision.WindowInput.connected(provider: provider, visible: visibility.panelProviders.contains(provider),
                 usage: ProviderConnectionStore.shared.snapshot(provider), limit: limit)
         }
 

@@ -19,7 +19,9 @@ final class IslandWindowController {
     private var isMouseInsideIsland = false
     private var cmdQMonitor: Any?
 
-    static let windowSize = CGSize(width: 900, height: 360)
+    /// Transparent floating canvas tall enough for multi-provider expanded rows
+    /// (up to all 5 providers). Hit-testing stays bounded to `model.size`.
+    static let windowSize = CGSize(width: 900, height: 640)
 
     init() {
         let notch = NotchInfo.detect(from: Self.targetScreen())

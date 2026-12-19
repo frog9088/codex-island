@@ -9,8 +9,8 @@ struct ProviderSelectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.tr("On your island")).font(.system(size: 15, weight: .semibold))
-                Text(L10n.tr("Choose up to two providers."))
+                Text(L10n.tr("On your notch")).font(.system(size: 15, weight: .semibold))
+                Text(L10n.tr("Choose up to two providers for the left and right notch wings."))
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.68))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -29,8 +29,51 @@ struct ProviderSelectionView: View {
                 .accessibilityLabel(L10n.tr("Swap left and right"))
                 slot(1, provider: selection.right)
             }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.tr("Expanded panel")).font(.system(size: 13, weight: .semibold))
+                Text(L10n.tr("Show additional providers on hover and track them alongside your notch pair."))
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+                let extraCandidates = IslandProvider.allCases.filter { !selection.selected.contains($0) }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(extraCandidates) { candidate in
+                        let enabled = selection.isExtra(candidate)
+                        Button {
+                            withAnimation(reduceMotion ? nil : .openMorph) {
+                                selection.toggleExtra(candidate)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                ProviderMark(provider: candidate)
+                                    .scaleEffect(0.8)
+                                    .frame(width: 16, height: 16)
+                                Text(candidate.name)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(enabled ? candidate.color : .white.opacity(0.28))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(enabled ? candidate.color.opacity(0.14) : .white.opacity(0.05))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .strokeBorder(enabled ? candidate.color.opacity(0.45) : .white.opacity(0.08), lineWidth: 0.7)
+                                    }
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(enabled ? .isSelected : [])
+                    }
+                }
+            }
             Divider().overlay(.white.opacity(0.08))
-            ForEach(selection.selected) { provider in
+            ForEach(selection.panelProviders) { provider in
                 connectionRow(provider)
             }
         }

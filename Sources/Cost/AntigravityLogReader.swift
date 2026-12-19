@@ -10,9 +10,19 @@ enum AntigravityLogReader {
 
     static func scan(lookbackDays: Int? = 30, root: URL? = nil, now: Date = Date()) -> LocalCostScan {
         if let root { return scan(lookbackDays: lookbackDays, roots: [root], now: now) }
-        let cli = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/antigravity-cli/conversations", isDirectory: true)
-        return scan(lookbackDays: lookbackDays, roots: T3LogRoots().antigravity(including: cli), now: now)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return scan(lookbackDays: lookbackDays, roots: defaultRoots(home: home), now: now)
+    }
+
+    static func defaultRoots(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        let cli = home.appendingPathComponent(".gemini/antigravity-cli/conversations", isDirectory: true)
+        let desktopApp = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+        var seen = Set<String>()
+        let candidates = T3LogRoots(home: home).antigravity(including: cli) + [desktopApp]
+        return candidates.compactMap { url in
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            return seen.insert(resolved.path).inserted ? resolved : nil
+        }
     }
 
     static func scan(lookbackDays: Int?, roots: [URL], now: Date) -> LocalCostScan {

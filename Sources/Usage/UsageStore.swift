@@ -65,7 +65,7 @@ final class UsageStore: ObservableObject {
     func refreshForSelectionChange() {
         if loading {
             updateCredentialStoreWatch(
-                claudeSelected: ProviderVisibilityStore.shared.selected.contains(.claude))
+                claudeSelected: ProviderVisibilityStore.shared.panelProviders.contains(.claude))
             refreshRequestedAfterSelection = true
         } else {
             refresh()
@@ -131,7 +131,7 @@ final class UsageStore: ObservableObject {
             return
         }
 
-        let selection = ProviderVisibilityStore.shared.selected
+        let selection = ProviderVisibilityStore.shared.panelProviders
         updateCredentialStoreWatch(claudeSelected: selection.contains(.claude))
 
         loading = true
@@ -392,7 +392,7 @@ final class UsageStore: ObservableObject {
                         self?.credWatchTask?.cancel()
                         self?.credWatchTask = nil
                         self?.updateCredentialStoreWatch(
-                            claudeSelected: ProviderVisibilityStore.shared.selected.contains(.claude))
+                            claudeSelected: ProviderVisibilityStore.shared.panelProviders.contains(.claude))
                         self?.tokenRefreshPingAttempted = false
                     }
                     return
@@ -614,7 +614,7 @@ final class UsageStore: ObservableObject {
                 }
                 await self.waitOutWakeGrace()
                 guard !Task.isCancelled,
-                      ProviderVisibilityStore.shared.selected.contains(.claude) else { return }
+                      ProviderVisibilityStore.shared.panelProviders.contains(.claude) else { return }
                 // A timer or manual refresh may have claimed the gate while
                 // this task waited through wake grace.
                 if self.claudeRequestGate.delayUntilAllowed(at: Date()) > 0 { continue }

@@ -58,6 +58,7 @@ struct SettingsView: View {
                     case .general:   generalTab
                     case .display:   displayTab
                     case .providers: providersTab
+                    case .github:    GitHubGrassSettingsView()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
@@ -82,13 +83,14 @@ struct SettingsView: View {
     // MARK: - Tabs
 
     enum SettingsTab: String, CaseIterable {
-        case general, display, providers
+        case general, display, providers, github
 
         var label: String {
             switch self {
             case .general:   "General"
             case .display:   "Display"
             case .providers: "Providers"
+            case .github:    "GitHub"
             }
         }
     }
